@@ -68,11 +68,11 @@ cargo build -p miniblink-app --release --locked --target-dir target
 
 ```toml
 [dependencies]
-tauri = "3.0.0-alpha.6"
+tauri = "3.0.0-alpha.7"
 tauri-runtime-mb = "0.0.1"
 
 [build-dependencies]
-tauri-build = "3.0.0-alpha.4"
+tauri-build = "3.0.0-alpha.5"
 ```
 
 也可以改用本地源码依赖，把 `tauri-runtime-mb = "0.0.1"` 换成 `{ path = "../tauri-runtime-mb/crates/tauri-runtime-mb" }`。
@@ -180,6 +180,7 @@ Remove-Item Env:MB_TRACE
 - **退出流程**：关闭最后一个窗口并阻止退出后，后续显式退出请求可能被忽略。托盘常驻等场景需要额外验证。
 - **多 WebView**：同一窗口中的子 WebView 输入路由尚不完整，当前优先使用单窗口单 WebView。
 - **Cookie 与数据清理**：主线程同步读取 Cookie 会超时；`cookies_for_url` 尚未按 URL 过滤，`clear_all_browsing_data` 当前只清理 Cookie。
+- **浏览数据 Profile**：尚未支持 `profile_identifier` 指定的独立 Profile；`fetch_profile_identifiers` 返回空列表，`remove_profile` 返回不支持错误。仍可通过 `data_directory` 配置数据目录。
 - **全屏**：初始全屏与退出全屏后的窗口状态恢复尚未完善。
 - **接口覆盖**：部分接口仍为空实现，例如 WebView `reparent`、背景色设置，以及部分窗口效果和光标操作；返回 `Ok(())` 不一定代表已经生效。
 - **外观验证**：无边框逻辑参考 Wry/Tao 的 Windows 实现，已有原生回归覆盖，但仍需在不同 Windows 版本、主题与显示器缩放设置下检查实际外观。

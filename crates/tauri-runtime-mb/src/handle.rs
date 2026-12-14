@@ -154,6 +154,31 @@ impl<T: UserEvent> RuntimeHandle<T> for MbRuntimeHandle<T> {
     fn webview_version(&self) -> Result<String> {
         Ok(format!("miniblink {}", mb132::version()))
     }
+
+    fn fetch_profile_identifiers<F: FnOnce(Vec<[u8; 16]>) + Send + 'static>(
+        &self,
+        _data_directories: Vec<std::path::PathBuf>,
+        cb: F,
+    ) -> Result<()> {
+        // This runtime does not create identifier-based browsing data profiles.
+        cb(Vec::new());
+        Ok(())
+    }
+
+    fn remove_profile<F: FnOnce(Result<()>) + Send + 'static>(
+        &self,
+        _data_directories: Vec<std::path::PathBuf>,
+        _profile_identifier: [u8; 16],
+        cb: F,
+    ) -> Result<()> {
+        cb(Err(tauri_runtime::Error::FailedToRemoveProfile(
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "Miniblink does not support identifier-based browsing data profiles",
+            ),
+        )));
+        Ok(())
+    }
 }
 
 impl<T: UserEvent> MbRuntimeHandle<T> {
