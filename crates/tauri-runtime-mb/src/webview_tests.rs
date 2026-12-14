@@ -3,6 +3,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use tauri_runtime::WindowDispatch;
 use tauri_runtime::webview::{PendingWebview, WebviewAttributes};
 use tauri_runtime::window::{PendingWindow, RawWindow, WindowBuilder};
 use tauri_utils::config::WebviewUrl;
@@ -186,6 +187,27 @@ fn native_background_color_creation_update_reset_and_css() {
     dispatcher.reload().unwrap();
     pump_until(|| loaded_rx.try_recv().is_ok());
     assert_background(&dispatcher, Color(255, 255, 255, 255));
+    // The engine's focus API must respect the owning window's focus policy.
+    for focusable in [false, true, false] {
+        window.set_focusable(focusable).unwrap();
+        dispatcher.set_focus().unwrap();
+        let (tx, rx) = mpsc::channel();
+        dispatcher
+            .inner
+            .webview
+            .eval_with_callback("String(document.hasFocus())", move |value| {
+                tx.send(value).unwrap();
+            });
+        let mut actual = None;
+        pump_until(|| {
+            actual = rx.try_recv().ok();
+            actual.is_some()
+        });
+        assert_eq!(
+            actual.as_deref(),
+            Some(if focusable { "true" } else { "false" })
+        );
+    }
     dispatcher.inner.webview.destroy();
     unsafe {
         sys::DestroyWindow(window.inner.hwnd());

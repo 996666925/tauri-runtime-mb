@@ -204,7 +204,12 @@ pub const CW_USEDEFAULT: i32 = -2147483648;
 pub const SW_HIDE: i32 = 0;
 pub const SW_SHOWNORMAL: i32 = 1;
 pub const SW_SHOW: i32 = 5;
+pub const SW_SHOWNOACTIVATE: i32 = 4;
+pub const MA_NOACTIVATE: isize = 3;
+pub const WH_CBT: i32 = 5;
+pub const HCBT_ACTIVATE: i32 = 5;
 pub const SW_MINIMIZE: i32 = 6;
+pub const SW_SHOWMINNOACTIVE: i32 = 7;
 pub const SW_SHOWMINIMIZED: i32 = 2;
 pub const SW_SHOWMAXIMIZED: i32 = 3;
 pub const SW_MAXIMIZE: i32 = 3;
@@ -407,6 +412,15 @@ unsafe extern "system" {
     pub fn IsZoomed(hwnd: HWND) -> BOOL;
     pub fn IsIconic(hwnd: HWND) -> BOOL;
     pub fn GetFocus() -> HWND;
+    pub fn IsChild(parent: HWND, child: HWND) -> BOOL;
+    pub fn SetWindowsHookExW(
+        kind: i32,
+        callback: Option<unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>,
+        module: HINSTANCE,
+        thread: DWORD,
+    ) -> isize;
+    pub fn CallNextHookEx(hook: isize, code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
+    pub fn UnhookWindowsHookEx(hook: isize) -> BOOL;
     pub fn SetFocus(hwnd: HWND) -> HWND;
     pub fn GetForegroundWindow() -> HWND;
     pub fn GetActiveWindow() -> HWND;
@@ -527,6 +541,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn GetCurrentThreadId() -> u32;
+    pub fn SetLastError(error: DWORD);
 }
 
 #[link(name = "shcore")]

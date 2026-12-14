@@ -106,6 +106,9 @@ impl<T: UserEvent> WebviewInner<T> {
     }
 
     pub(crate) fn focus(&self) {
+        if !self.window.focusable.load(Ordering::SeqCst) {
+            return;
+        }
         let engine = self.engine();
         if engine != 0 {
             // SAFETY: engine is a live child window.
@@ -739,8 +742,14 @@ impl<T: UserEvent> WebviewDispatch<T> for MbWebviewDispatcher<T> {
     }
 
     fn set_focus(&self) -> Result<()> {
-        self.inner.focus();
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.window.shared.run_on_main_thread(move || {
+            if inner.window.destroyed.load(Ordering::SeqCst) || inner.webview.is_destroyed() {
+                return Err(Error::WindowNotFound);
+            }
+            inner.focus();
+            Ok(())
+        })?
     }
 
     fn hide(&self) -> Result<()> {

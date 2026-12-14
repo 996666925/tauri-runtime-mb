@@ -1,4 +1,4 @@
-//! Verify content protection against the actual Win32 window state.
+//! Verify window features against the actual Win32 state and drawing APIs.
 
 use std::time::{Duration, Instant};
 
@@ -313,4 +313,158 @@ fn window_icon_fully_transparent_pixels_preserve_the_background() {
     }
     window.0.set_icon(icon).unwrap();
     assert_icon_rendering(icon_handle(&window), [0xFFFFFF; 6]);
+}
+
+fn mouse_activation(window: &HiddenWindow) -> isize {
+    unsafe {
+        sys::SendMessageW(
+            window.0.inner.hwnd(),
+            sys::WM_MOUSEACTIVATE,
+            window.0.inner.hwnd() as usize,
+            (sys::WM_LBUTTONDOWN as isize) << 16 | sys::HTCLIENT as isize,
+        )
+    }
+}
+
+#[test]
+fn focusable_builder_and_config_control_native_click_activation() {
+    let default = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+    assert_eq!(mouse_activation(&default), 1); // MA_ACTIVATE.
+    for builder in [
+        MbWindowBuilder::new().focusable(false).focused(true),
+        MbWindowBuilder::with_config(&WindowConfig {
+            focusable: false,
+            focus: true,
+            ..Default::default()
+        }),
+    ] {
+        let window = HiddenWindow::new(builder, sys::WDA_NONE);
+        let hwnd = window.0.inner.hwnd();
+        let style = unsafe { sys::GetWindowLongPtrW(hwnd, sys::GWL_EXSTYLE) };
+        assert_ne!(style & sys::WS_EX_NOACTIVATE as isize, 0);
+        assert!(!window.0.inner.focused.load(Ordering::SeqCst));
+        assert_eq!(mouse_activation(&window), sys::MA_NOACTIVATE);
+        let previous = unsafe { sys::GetFocus() };
+        window.0.set_focus().unwrap();
+        assert_eq!(unsafe { sys::GetFocus() }, previous);
+        window.0.set_focusable(true).unwrap();
+        assert_eq!(mouse_activation(&window), 1);
+        assert_eq!(
+            unsafe { sys::GetWindowLongPtrW(hwnd, sys::GWL_EXSTYLE) },
+            style & !(sys::WS_EX_NOACTIVATE as isize)
+        );
+        window.0.set_focusable(false).unwrap();
+        assert_eq!(mouse_activation(&window), sys::MA_NOACTIVATE);
+    }
+}
+
+#[test]
+fn focusable_toggle_releases_keyboard_focus_and_can_be_reenabled() {
+    let window = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+    let hwnd = window.0.inner.hwnd();
+    window.0.set_focus().unwrap();
+    assert_eq!(unsafe { sys::GetFocus() }, hwnd);
+    assert!(window.0.inner.focused.load(Ordering::SeqCst));
+    window.0.set_focusable(false).unwrap();
+    assert_ne!(unsafe { sys::GetFocus() }, hwnd);
+    assert!(!window.0.inner.focused.load(Ordering::SeqCst));
+    window.0.set_focus().unwrap();
+    assert_ne!(unsafe { sys::GetFocus() }, hwnd);
+    window.0.set_focusable(true).unwrap();
+    assert_ne!(
+        unsafe { sys::GetFocus() },
+        hwnd,
+        "reenabling must not steal focus"
+    );
+    window.0.set_focus().unwrap();
+    assert_eq!(unsafe { sys::GetFocus() }, hwnd);
+}
+
+#[test]
+fn focusable_worker_updates_preserve_other_styles_and_reject_destroyed_windows() {
+    let window = HiddenWindow::new(MbWindowBuilder::new().skip_taskbar(true), sys::WDA_NONE);
+    let hwnd = window.0.inner.hwnd();
+    let initial = unsafe { sys::GetWindowLongPtrW(hwnd, sys::GWL_EXSTYLE) };
+    for enabled in [false, true] {
+        let dispatcher = window.0.clone();
+        let worker = std::thread::spawn(move || dispatcher.set_focusable(enabled));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !worker.is_finished() {
+            window.0.inner.shared.drain_tasks();
+            assert!(Instant::now() < deadline, "focusable dispatch timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        worker.join().unwrap().unwrap();
+        let style = unsafe { sys::GetWindowLongPtrW(hwnd, sys::GWL_EXSTYLE) };
+        assert_eq!(style & !(sys::WS_EX_NOACTIVATE as isize), initial);
+        assert_eq!(style & sys::WS_EX_NOACTIVATE as isize == 0, enabled);
+    }
+    window.0.destroy().unwrap();
+    assert!(matches!(
+        window.0.set_focusable(false),
+        Err(Error::WindowNotFound)
+    ));
+    assert!(matches!(window.0.set_focus(), Err(Error::WindowNotFound)));
+    assert!(matches!(window.0.show(), Err(Error::WindowNotFound)));
+}
+
+#[test]
+fn focusable_false_show_and_maximized_creation_do_not_activate() {
+    let controller = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+    controller.0.set_focus().unwrap();
+    let active = unsafe { sys::GetActiveWindow() };
+    let focused = unsafe { sys::GetFocus() };
+    let foreground = unsafe { sys::GetForegroundWindow() };
+    let window = HiddenWindow::new(
+        MbWindowBuilder::new()
+            .focusable(false)
+            .position(-32000.0, -32000.0),
+        sys::WDA_NONE,
+    );
+    window.0.show().unwrap();
+    assert_eq!(unsafe { sys::GetActiveWindow() }, active);
+    assert_eq!(unsafe { sys::GetFocus() }, focused);
+    assert_eq!(unsafe { sys::GetForegroundWindow() }, foreground);
+    window.0.maximize().unwrap();
+    assert!(window.0.is_maximized().unwrap());
+    assert_eq!(unsafe { sys::GetActiveWindow() }, active);
+    assert_eq!(unsafe { sys::GetFocus() }, focused);
+    window.0.unmaximize().unwrap();
+    assert!(!window.0.is_maximized().unwrap());
+    assert_eq!(unsafe { sys::GetActiveWindow() }, active);
+    assert_eq!(unsafe { sys::GetFocus() }, focused);
+    window.0.minimize().unwrap();
+    assert!(window.0.is_minimized().unwrap());
+    window.0.unminimize().unwrap();
+    assert!(!window.0.is_minimized().unwrap());
+    assert_eq!(unsafe { sys::GetActiveWindow() }, active);
+    assert_eq!(unsafe { sys::GetFocus() }, focused);
+    // Minimizing can cause the shell to choose another foreground window.
+    // Our nonfocusable window must never become that foreground window.
+    assert_ne!(unsafe { sys::GetForegroundWindow() }, window.0.inner.hwnd());
+    window.0.hide().unwrap();
+    let foreground = unsafe { sys::GetForegroundWindow() };
+    let shared = Arc::new(Shared::new("no-activate-maximized".into()));
+    let pending = PendingWindow::new(
+        MbWindowBuilder::new()
+            .focusable(false)
+            .focused(true)
+            .maximized(true)
+            .position(-32000.0, -32000.0),
+        "no-activate-maximized",
+    )
+    .unwrap();
+    let maximized = HiddenWindow(
+        create_window(&shared, pending, None::<fn(RawWindow<'_>)>)
+            .unwrap()
+            .dispatcher,
+    );
+    assert!(maximized.0.is_maximized().unwrap());
+    assert_eq!(unsafe { sys::GetActiveWindow() }, active);
+    assert_eq!(unsafe { sys::GetFocus() }, focused);
+    assert_eq!(unsafe { sys::GetForegroundWindow() }, foreground);
+    drop(maximized);
+    window.0.set_focusable(true).unwrap();
+    window.0.set_focus().unwrap();
+    assert_eq!(unsafe { sys::GetFocus() }, window.0.inner.hwnd());
 }

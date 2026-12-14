@@ -149,6 +149,7 @@ pub struct MbWindowBuilder {
     visible: bool,
     transparent: bool,
     focused: bool,
+    focusable: bool,
     maximized: bool,
     fullscreen: bool,
     always_on_top: bool,
@@ -200,6 +201,7 @@ impl WindowBuilder for MbWindowBuilder {
             visible: true,
             transparent: false,
             focused: true,
+            focusable: true,
             maximized: false,
             fullscreen: false,
             always_on_top: false,
@@ -232,6 +234,7 @@ impl WindowBuilder for MbWindowBuilder {
         builder.visible = config.visible;
         builder.transparent = config.transparent;
         builder.focused = config.focus;
+        builder.focusable = config.focusable;
         builder.maximized = config.maximized;
         builder.fullscreen = config.fullscreen;
         builder.always_on_top = config.always_on_top;
@@ -330,7 +333,8 @@ impl WindowBuilder for MbWindowBuilder {
         self
     }
 
-    fn focusable(self, _focusable: bool) -> Self {
+    fn focusable(mut self, focusable: bool) -> Self {
+        self.focusable = focusable;
         self
     }
 
@@ -442,6 +446,7 @@ pub(crate) struct WindowInner<T: UserEvent> {
     pub(crate) title: Mutex<String>,
     pub(crate) visible: AtomicBool,
     pub(crate) focused: AtomicBool,
+    pub(crate) focusable: AtomicBool,
     pub(crate) resizable: AtomicBool,
     pub(crate) maximizable: AtomicBool,
     pub(crate) minimizable: AtomicBool,
@@ -485,6 +490,23 @@ impl<T: UserEvent> WindowInner<T> {
         *self.scale_factor.lock().unwrap()
     }
 
+    fn show(&self, command: i32) -> Result<()> {
+        if self.destroyed.load(Ordering::SeqCst) {
+            return Err(Error::WindowNotFound);
+        }
+        if self.focusable.load(Ordering::SeqCst) {
+            unsafe { sys::ShowWindow(self.hwnd(), command) };
+            Ok(())
+        } else {
+            let command = if command == sys::SW_MINIMIZE {
+                sys::SW_SHOWMINNOACTIVE
+            } else {
+                command
+            };
+            show_without_activation(self.hwnd(), command)
+        }
+    }
+
 
 
     pub(crate) fn set_webview(&self, webview: Arc<WebviewInner<T>>) {
@@ -518,6 +540,38 @@ fn window_scale(hwnd: isize) -> f64 {
     } else {
         sys::system_scale_factor()
     }
+}
+
+unsafe extern "system" fn prevent_activation(code: i32, wparam: usize, lparam: isize) -> isize {
+    // HCBT_ACTIVATE: ShowWindow explicitly activates even WS_EX_NOACTIVATE
+    // windows when maximizing/restoring. Veto just that activation request.
+    if code == sys::HCBT_ACTIVATE
+        && unsafe { sys::GetWindowLongPtrW(wparam as isize, sys::GWL_EXSTYLE) }
+            & sys::WS_EX_NOACTIVATE as isize != 0
+    {
+        return 1;
+    }
+    unsafe { sys::CallNextHookEx(0, code, wparam, lparam) }
+}
+
+fn show_without_activation(hwnd: isize, command: i32) -> Result<()> {
+    // WH_CBT, scoped to the owning thread and this synchronous ShowWindow call.
+    let hook = unsafe {
+        sys::SetWindowsHookExW(
+            sys::WH_CBT,
+            Some(prevent_activation),
+            0,
+            sys::current_thread_id(),
+        )
+    };
+    if hook == 0 {
+        return Err(Error::CreateWindow(Box::new(std::io::Error::last_os_error())));
+    }
+    unsafe {
+        sys::ShowWindow(hwnd, command);
+        sys::UnhookWindowsHookEx(hook);
+    }
+    Ok(())
 }
 
 fn set_content_protection(hwnd: isize, protected: bool) -> Result<()> {
@@ -572,6 +626,9 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
     );
 
     let mut ex_style = sys::WS_EX_WINDOWEDGE;
+    if !builder.focusable {
+        ex_style |= sys::WS_EX_NOACTIVATE;
+    }
     if builder.always_on_top {
         ex_style |= sys::WS_EX_TOPMOST;
     }
@@ -693,7 +750,8 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
         shared: Arc::clone(shared),
         title: Mutex::new(builder.title.clone()),
         visible: AtomicBool::new(builder.visible),
-        focused: AtomicBool::new(builder.focused),
+        focused: AtomicBool::new(false),
+        focusable: AtomicBool::new(builder.focusable),
         resizable: AtomicBool::new(builder.resizable),
         maximizable: AtomicBool::new(builder.maximizable),
         minimizable: AtomicBool::new(builder.minimizable),
@@ -749,11 +807,20 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
     if builder.visible {
         let command = if builder.maximized {
             sys::SW_SHOWMAXIMIZED
+        } else if !builder.focusable || !builder.focused {
+            sys::SW_SHOWNOACTIVATE
         } else {
             sys::SW_SHOW
         };
-        unsafe { sys::ShowWindow(hwnd, command) };
-        if builder.focused {
+        if !builder.focusable {
+            if let Err(error) = show_without_activation(hwnd, command) {
+                unsafe { sys::DestroyWindow(hwnd) };
+                return Err(error);
+            }
+        } else {
+            unsafe { sys::ShowWindow(hwnd, command) };
+        }
+        if builder.focused && builder.focusable {
             // Keyboard input only reaches the engine once the window owns the
             // focus, which `ShowWindow` alone does not guarantee.
             unsafe {
@@ -843,6 +910,10 @@ fn handle_message<T: UserEvent>(
             unsafe { sys::GetWindowRect(hwnd, &mut rect) };
             inner.emit(WindowEvent::Moved(PhysicalPosition::new(rect.left, rect.top)));
             None
+        }
+        sys::WM_MOUSEACTIVATE if !inner.focusable.load(Ordering::SeqCst) => {
+            // Keep mouse input available without activating the window.
+            Some(sys::MA_NOACTIVATE)
         }
         sys::WM_SETFOCUS => {
             inner.focused.store(true, Ordering::SeqCst);
@@ -1316,29 +1387,40 @@ impl<T: UserEvent> WindowDispatch<T> for MbWindowDispatcher<T> {
     }
 
     fn maximize(&self) -> Result<()> {
-        unsafe { sys::ShowWindow(self.inner.hwnd(), sys::SW_MAXIMIZE) };
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || inner.show(sys::SW_MAXIMIZE))?
     }
 
     fn unmaximize(&self) -> Result<()> {
-        unsafe { sys::ShowWindow(self.inner.hwnd(), sys::SW_RESTORE) };
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || inner.show(sys::SW_RESTORE))?
     }
 
     fn minimize(&self) -> Result<()> {
-        unsafe { sys::ShowWindow(self.inner.hwnd(), sys::SW_MINIMIZE) };
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || inner.show(sys::SW_MINIMIZE))?
     }
 
     fn unminimize(&self) -> Result<()> {
-        unsafe { sys::ShowWindow(self.inner.hwnd(), sys::SW_RESTORE) };
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || inner.show(sys::SW_RESTORE))?
     }
 
     fn show(&self) -> Result<()> {
-        self.inner.visible.store(true, Ordering::SeqCst);
-        unsafe { sys::ShowWindow(self.inner.hwnd(), sys::SW_SHOW) };
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || {
+            if inner.destroyed.load(Ordering::SeqCst) {
+                return Err(Error::WindowNotFound);
+            }
+            let command = if inner.focusable.load(Ordering::SeqCst) {
+                sys::SW_SHOW
+            } else {
+                sys::SW_SHOWNOACTIVATE
+            };
+            inner.show(command)?;
+            inner.visible.store(true, Ordering::SeqCst);
+            Ok(())
+        })?
     }
 
     fn hide(&self) -> Result<()> {
@@ -1555,12 +1637,54 @@ impl<T: UserEvent> WindowDispatch<T> for MbWindowDispatcher<T> {
     }
 
     fn set_focus(&self) -> Result<()> {
-        unsafe { sys::SetFocus(self.inner.hwnd()) };
-        Ok(())
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || {
+            if inner.destroyed.load(Ordering::SeqCst) {
+                return Err(Error::WindowNotFound);
+            }
+            if inner.focusable.load(Ordering::SeqCst) {
+                unsafe { sys::SetFocus(inner.hwnd()) };
+            }
+            Ok(())
+        })?
     }
 
-    fn set_focusable(&self, _focusable: bool) -> Result<()> {
-        Ok(())
+    fn set_focusable(&self, focusable: bool) -> Result<()> {
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || {
+            if inner.destroyed.load(Ordering::SeqCst) {
+                return Err(Error::WindowNotFound);
+            }
+            let hwnd = inner.hwnd();
+            let style = unsafe { sys::GetWindowLongPtrW(hwnd, sys::GWL_EXSTYLE) };
+            let style = if focusable {
+                style & !(sys::WS_EX_NOACTIVATE as isize)
+            } else {
+                style | sys::WS_EX_NOACTIVATE as isize
+            };
+            // A zero return can mean success when the previous style was zero.
+            unsafe { sys::SetLastError(0) };
+            if unsafe { sys::SetWindowLongPtrW(hwnd, sys::GWL_EXSTYLE, style) } == 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(0) {
+                    return Err(Error::CreateWindow(Box::new(error)));
+                }
+            }
+            inner.focusable.store(focusable, Ordering::SeqCst);
+            if !focusable {
+                let focused = unsafe { sys::GetFocus() };
+                if focused == hwnd || unsafe { sys::IsChild(hwnd, focused) } != 0 {
+                    unsafe { sys::SetFocus(0) };
+                }
+                if unsafe { sys::GetActiveWindow() } == hwnd {
+                    unsafe { sys::SetActiveWindow(0) };
+                }
+                if let Some(webview) = inner.webview() {
+                    webview.blur();
+                }
+            }
+            Ok(())
+        })?
     }
 
     fn set_icon(&self, icon: Icon) -> Result<()> {
