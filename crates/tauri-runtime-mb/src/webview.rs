@@ -21,6 +21,10 @@ use crate::sys;
 use crate::window::{physical_position, physical_size, WindowInner};
 use crate::MbRuntime;
 
+#[cfg(test)]
+#[path = "popup_tests.rs"]
+mod popup_tests;
+
 /// Handle to the underlying Miniblink view.
 #[derive(Debug, Clone, Copy)]
 pub struct MbPlatformWebview {
@@ -588,6 +592,17 @@ pub(crate) fn create_webview_in_window<T: UserEvent>(
     *net.self_ref.lock().unwrap() = Arc::downgrade(&inner);
 
     if is_primary {
+        let weak = Arc::downgrade(&inner);
+        if let Err(error) = crate::popup::register(hwnd, move || {
+            let view = weak.upgrade()?;
+            if view.webview.is_destroyed() {
+                return None;
+            }
+            Some(view.device_pixel_ratio())
+        }) {
+            inner.destroy();
+            return Err(error);
+        }
         window.set_webview(Arc::clone(&inner));
     }
 

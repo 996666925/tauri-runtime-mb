@@ -163,7 +163,7 @@ pub struct CREATESTRUCTW {
     pub cx: i32,
     pub y: i32,
     pub x: i32,
-    pub style: i64,
+    pub style: i32,
     pub lpszName: *const u16,
     pub lpszClass: *const u16,
     pub dwExStyle: DWORD,

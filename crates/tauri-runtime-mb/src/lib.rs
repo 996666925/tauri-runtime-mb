@@ -22,6 +22,7 @@ compile_error!(
 
 mod handle;
 mod ime;
+mod popup;
 mod shared;
 mod taskbar;
 pub mod sys;

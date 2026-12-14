@@ -942,7 +942,11 @@ fn handle_message<T: UserEvent>(
             inner.focused.store(false, Ordering::SeqCst);
             inner.ime_composing.store(false, Ordering::SeqCst);
             crate::ime::end(inner);
-            if let Some(webview) = inner.webview() {
+            // Miniblink focuses its native popup on mouse down. Blurring the
+            // owning view here cancels the menu before it can select an item.
+            if !crate::popup::belongs_to(hwnd, wparam as isize)
+                && let Some(webview) = inner.webview()
+            {
                 webview.blur();
             }
             inner.emit(WindowEvent::Focused(false));
@@ -988,6 +992,7 @@ fn handle_message<T: UserEvent>(
             Some(0)
         }
         sys::WM_DESTROY => {
+            crate::popup::unregister(hwnd);
             if std::env::var_os("MB_TRACE").is_some() {
                 eprintln!("[mb] WM_DESTROY for {}", inner.label);
             }
