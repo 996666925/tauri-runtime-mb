@@ -338,7 +338,7 @@ impl WebViewBuilder {
             if let Some(color) = self.background_color {
                 let settings = sys::mbViewSettings {
                     size: std::mem::size_of::<sys::mbViewSettings>() as i32,
-                    bg_color: color,
+                    bg_color: color | 0xFF00_0000,
                 };
                 (api.mbSetViewSettings)(raw, &settings);
             }
@@ -668,6 +668,9 @@ impl WebView {
 
     /// Enables a transparent background.
     pub fn set_transparent(&self, transparent: bool) {
+        if !self.inner.alive() {
+            return;
+        }
         if let Some(api) = sys::api() {
             unsafe { (api.mbSetTransparent)(self.inner.raw, bool_to_c(transparent)) };
         }
@@ -675,10 +678,14 @@ impl WebView {
 
     /// Sets the page background color (`0xRRGGBB`).
     pub fn set_background_color(&self, color: u32) {
+        if !self.inner.alive() {
+            return;
+        }
         if let Some(api) = sys::api() {
             let settings = sys::mbViewSettings {
                 size: std::mem::size_of::<sys::mbViewSettings>() as i32,
-                bg_color: color & 0x00FF_FFFF,
+                // The mb132 engine expects ARGB, while this API accepts RGB.
+                bg_color: color | 0xFF00_0000,
             };
             unsafe { (api.mbSetViewSettings)(self.inner.raw, &settings) };
         }

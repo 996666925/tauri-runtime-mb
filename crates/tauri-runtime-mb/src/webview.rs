@@ -38,6 +38,7 @@ pub(crate) struct WebviewInner<T: UserEvent> {
     pub(crate) bounds: Mutex<(i32, i32, u32, u32)>,
     pub(crate) use_https_scheme: bool,
     pub(crate) devtools: Option<bool>,
+    background_color: Mutex<Option<Color>>,
     /// Whether the engine owns the native window (no offscreen blitting).
     pub(crate) windowed: bool,
     /// Handle of the window owned by the engine (window mode).
@@ -51,6 +52,15 @@ pub(crate) struct WebviewInner<T: UserEvent> {
 }
 
 impl<T: UserEvent> WebviewInner<T> {
+    fn apply_background_color(&self) {
+        let color = *self.background_color.lock().unwrap();
+        let Color(r, g, b, _) = color.unwrap_or(Color(255, 255, 255, 255));
+        // Turning transparency off resets the engine's base color. Apply the
+        // opaque color afterwards. None restores the default opaque white.
+        self.webview.set_transparent(false);
+        self.webview.set_background_color(u32::from_be_bytes([0, r, g, b]));
+    }
+
     pub(crate) fn auto_resize(&self) -> bool {
         self.auto_resize.load(Ordering::SeqCst)
     }
@@ -411,6 +421,8 @@ pub(crate) fn create_webview_in_window<T: UserEvent>(
         ..
     } = pending;
 
+    validate_background_color(attributes.background_color)?;
+
     let hwnd = window.hwnd();
     let scale = window.scale_factor();
 
@@ -463,6 +475,11 @@ pub(crate) fn create_webview_in_window<T: UserEvent>(
     if let Some(user_agent) = &attributes.user_agent {
         builder = builder.user_agent(user_agent.clone());
     }
+    if let Some(Color(r, g, b, _)) = attributes.background_color {
+        builder = builder
+            .background_color(u32::from_be_bytes([0, r, g, b]))
+            .transparent(false);
+    }
     if let Some(directory) = &attributes.data_directory {
         builder = builder
             .cache_dir(directory.clone())
@@ -503,21 +520,31 @@ pub(crate) fn create_webview_in_window<T: UserEvent>(
         });
     }
 
-    if let Some(handler) = on_page_load_handler {
-        let handler = Arc::new(Mutex::new(handler));
+    let page_load_handler = on_page_load_handler.map(|handler| Arc::new(Mutex::new(handler)));
+    let started = page_load_handler.clone();
+    let start_url = url.clone();
+    let background_net = Arc::clone(&net);
+    builder = builder.on_document_ready(move || {
+        if let Some(inner) = background_net.self_ref.lock().unwrap().upgrade() {
+            let shared = Arc::clone(&inner.window.shared);
+            shared.post_task(Box::new(move || {
+                // A new document can reset Miniblink's base background. Read
+                // the latest value on the UI thread, including dynamic changes.
+                if inner.background_color.lock().unwrap().is_some() {
+                    inner.apply_background_color();
+                }
+            }));
+        }
+        if let Some(started) = &started
+            && let Ok(parsed) = Url::parse(&start_url)
+            && let Ok(callback) = started.lock()
+        {
+            let callback: &dyn Fn(Url, PageLoadEvent) = &**callback;
+            callback(parsed, PageLoadEvent::Started);
+        }
+    });
 
-        let started = Arc::clone(&handler);
-        let start_url = url.clone();
-        builder = builder.on_document_ready(move || {
-            if let Ok(parsed) = Url::parse(&start_url)
-                && let Ok(callback) = started.lock()
-            {
-                let callback: &dyn Fn(Url, PageLoadEvent) = &**callback;
-                callback(parsed, PageLoadEvent::Started);
-            }
-        });
-
-        let finished = Arc::clone(&handler);
+    if let Some(finished) = page_load_handler {
         let finish_url = url.clone();
         builder = builder.on_loading_finished(move |loaded, success| {
             if !success {
@@ -547,6 +574,7 @@ pub(crate) fn create_webview_in_window<T: UserEvent>(
         bounds: Mutex::new((x, y, width as u32, height as u32)),
         use_https_scheme: attributes.use_https_scheme,
         devtools: attributes.devtools,
+        background_color: Mutex::new(attributes.background_color),
         dpr: std::sync::atomic::AtomicU64::new(scale.to_bits()),
         windowed: false,
         engine_hwnd: std::sync::atomic::AtomicIsize::new(0),
@@ -795,14 +823,29 @@ impl<T: UserEvent> WebviewDispatch<T> for MbWebviewDispatcher<T> {
         Ok(())
     }
 
-    fn set_background_color(&self, _color: Option<Color>) -> Result<()> {
-        Ok(())
+    fn set_background_color(&self, color: Option<Color>) -> Result<()> {
+        validate_background_color(color)?;
+        let inner = Arc::clone(&self.inner);
+        self.inner.window.shared.run_on_main_thread(move || {
+            *inner.background_color.lock().unwrap() = color;
+            inner.apply_background_color();
+        })
     }
 
     fn clear_all_browsing_data(&self) -> Result<()> {
         self.inner.webview.clear_cookies();
         Ok(())
     }
+}
+
+fn validate_background_color(color: Option<Color>) -> Result<()> {
+    if matches!(color, Some(Color(_, _, _, 0))) {
+        return Err(Error::CreateWebview(Box::new(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "transparent WebView background colors are not supported by the Miniblink BitBlt renderer",
+        ))));
+    }
+    Ok(())
 }
 
 impl<T: UserEvent> MbWebviewDispatcher<T> {
@@ -836,3 +879,7 @@ impl<T: UserEvent> MbWebviewDispatcher<T> {
 fn shared_of<T: UserEvent>(inner: &WebviewInner<T>) -> &Arc<Shared<T>> {
     &inner.window.shared
 }
+
+#[cfg(test)]
+#[path = "webview_tests.rs"]
+mod tests;
