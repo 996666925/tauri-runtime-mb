@@ -26,6 +26,7 @@ mod shared;
 pub mod sys;
 mod webview;
 mod window;
+mod window_icon;
 mod window_frame;
 
 use std::path::PathBuf;

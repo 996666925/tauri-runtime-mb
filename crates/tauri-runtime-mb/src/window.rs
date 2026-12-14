@@ -21,6 +21,7 @@ use crate::shared::Shared;
 use crate::sys;
 use crate::webview::{WebviewInner, create_webview_in_window};
 use crate::window_frame;
+use crate::window_icon::NativeIcon;
 use crate::MbRuntime;
 
 const WINDOW_CLASS: &str = "TauriMiniblinkWindow";
@@ -158,6 +159,7 @@ pub struct MbWindowBuilder {
     content_protected: bool,
     theme: Option<Theme>,
     background_color: Option<Color>,
+    icon: Option<Arc<NativeIcon>>,
     owner: Option<isize>,
     parent: Option<isize>,
     drag_and_drop: bool,
@@ -208,6 +210,7 @@ impl WindowBuilder for MbWindowBuilder {
             content_protected: false,
             theme: None,
             background_color: None,
+            icon: None,
             owner: None,
             parent: None,
             drag_and_drop: true,
@@ -370,7 +373,8 @@ impl WindowBuilder for MbWindowBuilder {
         self
     }
 
-    fn icon(self, _icon: Icon) -> Result<Self> {
+    fn icon(mut self, icon: Icon) -> Result<Self> {
+        self.icon = Some(Arc::new(NativeIcon::new(icon)?));
         Ok(self)
     }
 
@@ -410,7 +414,7 @@ impl WindowBuilder for MbWindowBuilder {
     }
 
     fn has_icon(&self) -> bool {
-        false
+        self.icon.is_some()
     }
 
     fn get_theme(&self) -> Option<Theme> {
@@ -455,6 +459,7 @@ pub(crate) struct WindowInner<T: UserEvent> {
     /// Kept for the future `set_background_color` implementation.
     #[allow(dead_code)]
     pub(crate) background_color: Option<Color>,
+    icon: Mutex<Option<Arc<NativeIcon>>>,
     /// Kept for the future transparent window implementation.
     #[allow(dead_code)]
     pub(crate) transparent: bool,
@@ -708,6 +713,7 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
             ((w * scale) as i32, (h * scale) as i32)
         })),
         background_color: builder.background_color.clone(),
+        icon: Mutex::new(builder.icon.clone()),
         transparent: builder.transparent,
         destroyed: AtomicBool::new(false),
         ime_composing: AtomicBool::new(false),
@@ -729,6 +735,10 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
     // Creation initially uses DefWindowProc; recalculate before showing so the
     // installed nonclient handler removes the title bar without a visible flash.
     window_frame::apply(&inner);
+
+    if let Some(icon) = &builder.icon {
+        icon.apply(hwnd);
+    }
 
     shared
         .windows
@@ -896,6 +906,10 @@ fn handle_message<T: UserEvent>(
                 eprintln!("[mb] WM_DESTROY for {}", inner.label);
             }
             inner.destroyed.store(true, Ordering::SeqCst);
+            // Windows does not own WM_SETICON handles. Detach both slots before
+            // releasing our reference, including when dispatchers outlive HWND.
+            NativeIcon::unset(hwnd);
+            inner.icon.lock().unwrap().take();
             inner.shared.windows.lock().unwrap().remove(&inner.id);
             inner.emit(WindowEvent::Destroyed);
             // Detach the view before destroying it: everything that arrives
@@ -1549,8 +1563,18 @@ impl<T: UserEvent> WindowDispatch<T> for MbWindowDispatcher<T> {
         Ok(())
     }
 
-    fn set_icon(&self, _icon: Icon) -> Result<()> {
-        Ok(())
+    fn set_icon(&self, icon: Icon) -> Result<()> {
+        let icon = icon.into_owned();
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || {
+            if inner.destroyed.load(Ordering::SeqCst) {
+                return Err(Error::WindowNotFound);
+            }
+            let icon = Arc::new(NativeIcon::new(icon)?);
+            icon.apply(inner.hwnd());
+            *inner.icon.lock().unwrap() = Some(icon);
+            Ok(())
+        })?
     }
 
     fn set_skip_taskbar(&self, skip: bool) -> Result<()> {
