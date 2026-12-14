@@ -465,6 +465,7 @@ pub(crate) struct WindowInner<T: UserEvent> {
     #[allow(dead_code)]
     pub(crate) background_color: Option<Color>,
     icon: Mutex<Option<Arc<NativeIcon>>>,
+    pub(crate) taskbar_progress: Mutex<crate::taskbar::Progress>,
     /// Kept for the future transparent window implementation.
     #[allow(dead_code)]
     pub(crate) transparent: bool,
@@ -772,6 +773,7 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
         })),
         background_color: builder.background_color.clone(),
         icon: Mutex::new(builder.icon.clone()),
+        taskbar_progress: Mutex::new(crate::taskbar::Progress::default()),
         transparent: builder.transparent,
         destroyed: AtomicBool::new(false),
         ime_composing: AtomicBool::new(false),
@@ -803,6 +805,10 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
         .lock()
         .unwrap()
         .insert(id, Arc::clone(&inner));
+
+    // Register before showing: Explorer notifies us once its button is ready,
+    // and again after it has recreated the taskbar.
+    crate::taskbar::button_created_message();
 
     if builder.visible {
         let command = if builder.maximized {
@@ -872,6 +878,15 @@ fn handle_message<T: UserEvent>(
     wparam: usize,
     lparam: isize,
 ) -> Option<isize> {
+    if msg != 0 && msg == crate::taskbar::button_created_message() {
+        let progress = *inner.taskbar_progress.lock().unwrap();
+        if progress != crate::taskbar::Progress::default()
+            && let Err(error) = progress.apply(hwnd)
+        {
+            eprintln!("[mb] failed to restore taskbar progress: {error}");
+        }
+        return Some(0);
+    }
     if let Some(result) = window_frame::handle_message(inner, hwnd, msg, wparam, lparam) {
         return Some(result);
     }
@@ -1805,8 +1820,30 @@ impl<T: UserEvent> WindowDispatch<T> for MbWindowDispatcher<T> {
         Ok(())
     }
 
-    fn set_progress_bar(&self, _progress_state: ProgressBarState) -> Result<()> {
-        Ok(())
+    fn set_progress_bar(&self, progress_state: ProgressBarState) -> Result<()> {
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || {
+            if inner.destroyed.load(Ordering::SeqCst) {
+                return Err(Error::WindowNotFound);
+            }
+            if progress_state.status.is_none() && progress_state.progress.is_none() {
+                return Ok(());
+            }
+            let progress = *inner.taskbar_progress.lock().unwrap();
+            let updated = progress.updated(progress_state);
+            // COM can pump messages during this call. A reentrant button-ready
+            // notification must see the requested state instead of restoring
+            // the previous progress over the update that is in flight.
+            *inner.taskbar_progress.lock().unwrap() = updated;
+            if let Err(error) = updated.apply(inner.hwnd()) {
+                let mut current = inner.taskbar_progress.lock().unwrap();
+                if *current == updated {
+                    *current = progress;
+                }
+                return Err(error);
+            }
+            Ok(())
+        })?
     }
 
     fn set_title_bar_style(&self, _style: TitleBarStyle) -> Result<()> {

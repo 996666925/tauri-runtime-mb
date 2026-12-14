@@ -19,10 +19,21 @@ fn engine() -> serde_json::Value {
     })
 }
 
+/// Updates the taskbar button belonging to the invoking window.
+#[tauri::command]
+fn taskbar_progress(
+    window: tauri::Window<Runtime>,
+    state: tauri::window::ProgressBarState,
+) -> Result<(), String> {
+    window
+        .set_progress_bar(state)
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     tauri::Builder::<Runtime>::new()
         .runtime(tauri_runtime_mb::MbInitAttrs::default())
-        .invoke_handler(tauri::generate_handler![greet, engine])
+        .invoke_handler(tauri::generate_handler![greet, engine, taskbar_progress])
         .run(tauri::generate_context!())
         .expect("failed to run the miniblink runtime");
 }

@@ -363,6 +363,7 @@ pub struct CANDIDATEFORM {
 #[link(name = "user32")]
 unsafe extern "system" {
     pub fn RegisterClassW(class: *const WNDCLASSW) -> ATOM;
+    pub fn RegisterWindowMessageW(name: *const u16) -> UINT;
     pub fn CreateWindowExW(
         ex_style: DWORD,
         class_name: *const u16,

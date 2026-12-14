@@ -23,6 +23,7 @@ compile_error!(
 mod handle;
 mod ime;
 mod shared;
+mod taskbar;
 pub mod sys;
 mod webview;
 mod window;

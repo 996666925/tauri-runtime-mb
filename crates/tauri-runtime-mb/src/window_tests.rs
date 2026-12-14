@@ -119,6 +119,94 @@ fn affinity(hwnd: isize) -> u32 {
 
 struct HiddenWindow(MbWindowDispatcher<()>);
 
+fn progress_update(
+    status: Option<tauri_runtime::ProgressBarStatus>,
+    progress: Option<u64>,
+) -> ProgressBarState {
+    ProgressBarState {
+        status,
+        progress,
+        desktop_filename: None,
+    }
+}
+
+#[test]
+fn taskbar_progress_native_updates_are_isolated_and_handle_button_ready_messages() {
+    use tauri_runtime::ProgressBarStatus;
+    let first = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+    let second = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+    let mut expected = crate::taskbar::Progress::default();
+    for status in [
+        ProgressBarStatus::Normal,
+        ProgressBarStatus::Paused,
+        ProgressBarStatus::Error,
+        ProgressBarStatus::Indeterminate,
+        ProgressBarStatus::None,
+    ] {
+        first
+            .0
+            .set_progress_bar(progress_update(Some(status), Some(53)))
+            .unwrap();
+        expected = expected.updated(progress_update(Some(status), Some(53)));
+        assert_eq!(*first.0.inner.taskbar_progress.lock().unwrap(), expected);
+        assert_eq!(
+            *second.0.inner.taskbar_progress.lock().unwrap(),
+            crate::taskbar::Progress::default()
+        );
+        let message = crate::taskbar::button_created_message();
+        assert!((0xC000..=0xFFFF).contains(&message));
+        assert_eq!(
+            handle_message(&first.0.inner, first.0.inner.hwnd(), message, 0, 0),
+            Some(0)
+        );
+        assert_eq!(*first.0.inner.taskbar_progress.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn taskbar_progress_dispatches_workers_and_rejects_destroyed_windows() {
+    let window = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+    let dispatcher = window.0.clone();
+    let worker =
+        std::thread::spawn(move || dispatcher.set_progress_bar(progress_update(None, Some(150))));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !worker.is_finished() {
+        window.0.inner.shared.drain_tasks();
+        assert!(
+            Instant::now() < deadline,
+            "taskbar progress dispatch timed out"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    worker.join().unwrap().unwrap();
+    let expected = crate::taskbar::Progress::default().updated(progress_update(None, Some(100)));
+    assert_eq!(*window.0.inner.taskbar_progress.lock().unwrap(), expected);
+    window.0.destroy().unwrap();
+    assert!(matches!(
+        window.0.set_progress_bar(progress_update(None, Some(1))),
+        Err(Error::WindowNotFound)
+    ));
+}
+
+#[test]
+fn taskbar_progress_respects_an_existing_multithreaded_com_apartment() {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    std::thread::spawn(|| {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .unwrap();
+        let window = HiddenWindow::new(MbWindowBuilder::new(), sys::WDA_NONE);
+        window
+            .0
+            .set_progress_bar(progress_update(None, Some(50)))
+            .unwrap();
+        drop(window);
+        unsafe { CoUninitialize() };
+    })
+    .join()
+    .unwrap();
+}
+
 impl HiddenWindow {
     fn new(builder: MbWindowBuilder, expected: u32) -> Self {
         let shared = Arc::new(Shared::new("content-protection-test".into()));

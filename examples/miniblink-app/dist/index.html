@@ -56,6 +56,15 @@
         cursor: pointer;
       }
       button:hover { filter: brightness(1.08); }
+      .progress-controls { margin-top: 24px; }
+      .progress-controls label { display: block; margin-bottom: 8px; }
+      .progress-controls .row { flex-wrap: wrap; align-items: center; }
+      input[type="range"] { min-width: 180px; padding: 0; }
+      select {
+        padding: 10px; border: 1px solid var(--border); border-radius: 9px;
+        background: #0d1016; color: var(--text); font: inherit;
+      }
+      #progress-result { display: block; margin-top: 8px; color: var(--muted); }
       pre {
         margin: 20px 0 0;
         padding: 14px;
@@ -81,6 +90,22 @@
       </div>
 
       <pre id="output">ready</pre>
+
+      <div class="progress-controls">
+        <label for="progress">Taskbar progress: <span id="progress-value">40%</span></label>
+        <div class="row">
+          <input id="progress" type="range" min="0" max="100" value="40" />
+          <select id="progress-status" aria-label="Progress status">
+            <option value="normal">Normal</option>
+            <option value="indeterminate">Working</option>
+            <option value="paused">Paused</option>
+            <option value="error">Error</option>
+            <option value="none">Clear</option>
+          </select>
+          <button id="apply-progress">Apply</button>
+        </div>
+        <output id="progress-result" aria-live="polite">Apply a state to see it on this window's taskbar button.</output>
+      </div>
     </main>
 
     <script>
@@ -103,6 +128,20 @@
       }
 
       document.getElementById('greet').addEventListener('click', greet);
+      document.getElementById('progress').addEventListener('input', function () {
+        document.getElementById('progress-value').textContent = this.value + '%';
+      });
+      document.getElementById('apply-progress').addEventListener('click', async function () {
+        const status = document.getElementById('progress-status').value;
+        const progress = Number(document.getElementById('progress').value);
+        const result = document.getElementById('progress-result');
+        try {
+          await invoke('taskbar_progress', { state: { status, progress } });
+          result.textContent = status === 'none' ? 'Taskbar progress cleared.' : 'Taskbar: ' + status + ' (' + progress + '%)';
+        } catch (error) {
+          result.textContent = 'Taskbar error: ' + String(error);
+        }
+      });
       greet();
 
 
