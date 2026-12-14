@@ -172,6 +172,8 @@ pub struct CREATESTRUCTW {
 // ---------------- constants ----------------
 
 pub const WS_OVERLAPPED: u32 = 0x0000_0000;
+pub const WDA_NONE: DWORD = 0x0000_0000;
+pub const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x0000_0011;
 pub const WS_CAPTION: u32 = 0x00C0_0000;
 pub const WS_SYSMENU: u32 = 0x0008_0000;
 pub const WS_THICKFRAME: u32 = 0x0004_0000;
@@ -370,6 +372,7 @@ unsafe extern "system" {
     pub fn DestroyWindow(hwnd: HWND) -> BOOL;
     pub fn ShowWindow(hwnd: HWND, command: i32) -> BOOL;
     pub fn IsWindowVisible(hwnd: HWND) -> BOOL;
+    pub fn SetWindowDisplayAffinity(hwnd: HWND, affinity: DWORD) -> BOOL;
     pub fn SetWindowTextW(hwnd: HWND, text: *const u16) -> BOOL;
     pub fn GetWindowTextW(hwnd: HWND, buffer: *mut u16, max: i32) -> i32;
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;

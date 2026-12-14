@@ -515,6 +515,20 @@ fn window_scale(hwnd: isize) -> f64 {
     }
 }
 
+fn set_content_protection(hwnd: isize, protected: bool) -> Result<()> {
+    let affinity = if protected {
+        // Before Windows 10 2004, Windows treats this as WDA_MONITOR.
+        sys::WDA_EXCLUDEFROMCAPTURE
+    } else {
+        sys::WDA_NONE
+    };
+    // SAFETY: Called on the owning UI thread with a runtime-owned window.
+    if unsafe { sys::SetWindowDisplayAffinity(hwnd, affinity) } == 0 {
+        return Err(Error::CreateWindow(Box::new(std::io::Error::last_os_error())));
+    }
+    Ok(())
+}
+
 /// Creates the Win32 window for a pending Tauri window.
 pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>(
     shared: &Arc<Shared<T>>,
@@ -617,6 +631,14 @@ pub(crate) fn create_window<T: UserEvent, F: Fn(RawWindow<'_>) + Send + 'static>
 
     if hwnd == 0 {
         return Err(Error::CreateWindow(Box::new(std::io::Error::last_os_error())));
+    }
+
+    // Protect the window before it can be shown or exposed to user callbacks.
+    if builder.content_protected
+        && let Err(error) = set_content_protection(hwnd, true)
+    {
+        unsafe { sys::DestroyWindow(hwnd) };
+        return Err(error);
     }
 
     // `GetDpiForSystem` is only an estimate: the window may land on a monitor
@@ -1376,8 +1398,14 @@ impl<T: UserEvent> WindowDispatch<T> for MbWindowDispatcher<T> {
         Ok(())
     }
 
-    fn set_content_protected(&self, _protected: bool) -> Result<()> {
-        Ok(())
+    fn set_content_protected(&self, protected: bool) -> Result<()> {
+        let inner = Arc::clone(&self.inner);
+        self.inner.shared.run_on_main_thread(move || {
+            if inner.destroyed.load(Ordering::SeqCst) {
+                return Err(Error::WindowNotFound);
+            }
+            set_content_protection(inner.hwnd(), protected)
+        })?
     }
 
     fn set_size(&self, size: Size) -> Result<()> {
@@ -1688,3 +1716,7 @@ fn rect_from_physical(x: i32, y: i32, width: u32, height: u32) -> Rect {
         size: Size::Physical(PhysicalSize::new(width, height)),
     }
 }
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;
